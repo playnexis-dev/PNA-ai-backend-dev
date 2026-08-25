@@ -17,6 +17,7 @@ from app.admin.service import (
     get_arena_for_admin,
     invite_admin,
     list_admin_users,
+    list_activity_audit,
     list_all_arenas,
     list_all_bookings,
     list_owners_for_admin,
@@ -105,6 +106,33 @@ async def admin_user_status(user_id: str, payload: AdminStatusUpdate, context: A
 @router.get("/owners")
 async def admin_owners(context: AuthContext = Depends(get_current_auth_context)):
     return list_owners_for_admin(context)
+
+
+@router.get("/audit/events")
+async def activity_audit(
+    event_type: str | None = Query(default=None, pattern="^(view_arena_details|view_number|whatsapp|direction_check)$"),
+    actor_type: str = Query(default="all", pattern="^(all|authenticated|guest)$"),
+    arena_id: str | None = Query(default=None),
+    search: str | None = Query(default=None, max_length=120),
+    date_from: date | None = Query(default=None),
+    date_to: date | None = Query(default=None),
+    limit: int = Query(default=25, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    context: AuthContext = Depends(get_current_auth_context),
+):
+    if date_from and date_to and date_from > date_to:
+        raise HTTPException(status_code=422, detail="date_from cannot be after date_to")
+    return list_activity_audit(
+        context,
+        event_type=event_type,
+        actor_type=actor_type,
+        arena_id=arena_id,
+        search=search,
+        date_from=date_from,
+        date_to=date_to,
+        limit=limit,
+        offset=offset,
+    )
 
 
 @router.get("/dashboard")

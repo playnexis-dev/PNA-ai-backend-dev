@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from datetime import date, timedelta
 from typing import Any
 
 from fastapi import HTTPException
@@ -81,6 +82,145 @@ def list_admin_users(context: AuthContext):
         .data
         or []
     )
+
+
+ACTIVITY_EVENT_TYPES = (
+    "view_arena_details",
+    "view_number",
+    "whatsapp",
+    "direction_check",
+)
+
+
+def _activity_query(
+    client,
+    *,
+    event_type: str | None = None,
+    actor_type: str = "all",
+    arena_id: str | None = None,
+    search: str | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+):
+    query = client.table("arena_contact_events").select("*", count="exact")
+    if event_type:
+        query = query.eq("event_type", event_type)
+    if actor_type == "authenticated":
+        query = query.not_.is_("user_id", "null")
+    elif actor_type == "guest":
+        query = query.is_("user_id", "null")
+    if arena_id:
+        query = query.eq("arena_id", arena_id)
+    if search:
+        query = query.ilike("arena_name", f"%{search.strip()}%")
+    if date_from:
+        query = query.gte("created_at", f"{date_from.isoformat()}T00:00:00Z")
+    if date_to:
+        next_day = date_to + timedelta(days=1)
+        query = query.lt("created_at", f"{next_day.isoformat()}T00:00:00Z")
+    return query
+
+
+def _activity_actor_profiles(client, user_ids: list[str]) -> tuple[dict[str, str], dict[str, dict]]:
+    if not user_ids:
+        return {}, {}
+
+    role_rows = client.table("user_roles").select("user_id,role").in_("user_id", user_ids).execute().data or []
+    role_map = {str(row["user_id"]): str(row.get("role") or "") for row in role_rows}
+    profile_map: dict[str, dict] = {}
+    for table in ("players", "owners", "admins"):
+        rows = (
+            client.table(table)
+            .select("user_id,full_name,email")
+            .in_("user_id", user_ids)
+            .execute()
+            .data
+            or []
+        )
+        for row in rows:
+            user_id = str(row.get("user_id") or "")
+            if user_id and (user_id not in profile_map or role_map.get(user_id) == table.rstrip("s")):
+                profile_map[user_id] = row
+    return role_map, profile_map
+
+
+def list_activity_audit(
+    context: AuthContext,
+    *,
+    event_type: str | None = None,
+    actor_type: str = "all",
+    arena_id: str | None = None,
+    search: str | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    limit: int = 25,
+    offset: int = 0,
+):
+    """Return player and guest arena activity for the internal Admin workspace."""
+    _service_admin(context)
+    client = get_supabase_admin_client()
+    response = (
+        _activity_query(
+            client,
+            event_type=event_type,
+            actor_type=actor_type,
+            arena_id=arena_id,
+            search=search,
+            date_from=date_from,
+            date_to=date_to,
+        )
+        .order("created_at", desc=True)
+        .range(offset, offset + limit - 1)
+        .execute()
+    )
+    rows = response.data or []
+    user_ids = sorted({str(row["user_id"]) for row in rows if row.get("user_id")})
+    role_map, profile_map = _activity_actor_profiles(client, user_ids)
+
+    events = []
+    for row in rows:
+        item = dict(row)
+        user_id = str(item.get("user_id") or "")
+        profile = profile_map.get(user_id, {})
+        anonymous_id = str(item.get("anonymous_id") or "")
+        item["actor"] = {
+            "type": "authenticated" if user_id else "guest",
+            "user_id": user_id or None,
+            "anonymous_id": anonymous_id or None,
+            "name": (
+                str(profile.get("full_name") or profile.get("email") or "Registered user")
+                if user_id
+                else f"Guest {anonymous_id[:8]}"
+            ),
+            "email": profile.get("email") if user_id else None,
+            "role": role_map.get(user_id) if user_id else None,
+        }
+        events.append(item)
+
+    summary: dict[str, int] = {}
+    for activity_type in ACTIVITY_EVENT_TYPES:
+        count_response = (
+            _activity_query(
+                client,
+                event_type=activity_type,
+                actor_type=actor_type,
+                arena_id=arena_id,
+                search=search,
+                date_from=date_from,
+                date_to=date_to,
+            )
+            .limit(1)
+            .execute()
+        )
+        summary[activity_type] = int(count_response.count or 0)
+
+    return {
+        "events": events,
+        "total": int(response.count if response.count is not None else len(events)),
+        "limit": limit,
+        "offset": offset,
+        "summary": summary,
+    }
 
 
 def invite_admin(context: AuthContext, payload: AdminInviteRequest):

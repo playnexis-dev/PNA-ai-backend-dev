@@ -3,6 +3,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import UUID
 
+from pydantic import ValidationError
+
 from app.arena.schemas import ArenaContactEventCreate
 from app.arena.service import track_arena_contact_event
 from app.core.auth_context import AuthContext
@@ -120,6 +122,27 @@ class ArenaContactTrackingTests(unittest.TestCase):
         self.assertEqual(guest["arena_id"], "arena-1")
         self.assertEqual(result["user_id"], "user-1")
         self.assertEqual(len(self.client.rows), 1)
+
+    @patch("app.arena.service.get_arena_detail", return_value={"id": "arena-1", "name": "Demo Arena"})
+    @patch("app.arena.service.get_supabase_admin_client")
+    def test_all_supported_audit_events_are_recorded(self, admin_client, _arena):
+        admin_client.return_value = self.client
+
+        for event_type in ("view_arena_details", "view_number", "whatsapp", "direction_check"):
+            result = track_arena_contact_event(None, "arena-1", ArenaContactEventCreate(
+                event_type=event_type,
+                anonymous_id=self.anonymous_id,
+            ))
+            self.assertEqual(result["event_type"], event_type)
+
+        self.assertEqual(len(self.client.rows), 4)
+
+    def test_unknown_audit_event_is_rejected(self):
+        with self.assertRaises(ValidationError):
+            ArenaContactEventCreate(
+                event_type="unknown_action",
+                anonymous_id=self.anonymous_id,
+            )
 
 
 if __name__ == "__main__":

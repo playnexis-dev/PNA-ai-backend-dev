@@ -81,7 +81,12 @@ class ArenaUpdate(BaseModel):
 
 
 class ArenaContactEventCreate(BaseModel):
-    event_type: Literal["view_number", "whatsapp"]
+    event_type: Literal[
+        "view_arena_details",
+        "view_number",
+        "whatsapp",
+        "direction_check",
+    ]
     anonymous_id: UUID
     event_id: UUID | None = None
 
