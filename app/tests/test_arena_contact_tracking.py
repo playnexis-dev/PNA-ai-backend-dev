@@ -83,6 +83,7 @@ class ArenaContactTrackingTests(unittest.TestCase):
     def setUp(self):
         self.client = FakeAdminClient()
         self.anonymous_id = UUID("2e1f8f36-faf7-4a0c-a1dc-a2819e27e26a")
+        self.session_id = UUID("74ef3345-74de-48eb-91c0-0ffbed2db976")
 
     @patch("app.arena.service.get_arena_detail", return_value={"id": "arena-1", "name": "Demo Arena"})
     @patch("app.arena.service.get_supabase_admin_client")
@@ -136,6 +137,62 @@ class ArenaContactTrackingTests(unittest.TestCase):
             self.assertEqual(result["event_type"], event_type)
 
         self.assertEqual(len(self.client.rows), 4)
+
+    @patch("app.arena.service.get_arena_detail", return_value={"id": "arena-1", "name": "Demo Arena"})
+    @patch("app.arena.service.get_supabase_admin_client")
+    def test_arena_view_is_deduplicated_within_session(self, admin_client, _arena):
+        admin_client.return_value = self.client
+        payload = ArenaContactEventCreate(
+            event_type="view_arena_details",
+            anonymous_id=self.anonymous_id,
+            session_id=self.session_id,
+        )
+
+        first = track_arena_contact_event(None, "arena-1", payload)
+        second = track_arena_contact_event(None, "arena-1", payload)
+
+        self.assertEqual(first["id"], second["id"])
+        self.assertEqual(first["session_id"], str(self.session_id))
+        self.assertEqual(len(self.client.rows), 1)
+
+    @patch("app.arena.service.get_arena_detail", return_value={"id": "arena-1", "name": "Demo Arena"})
+    @patch("app.arena.service.get_supabase_admin_client")
+    def test_new_session_records_another_arena_view(self, admin_client, _arena):
+        admin_client.return_value = self.client
+
+        for session_id in (
+            self.session_id,
+            UUID("5d88061e-e5c3-454c-b53a-a013381d75f0"),
+        ):
+            track_arena_contact_event(None, "arena-1", ArenaContactEventCreate(
+                event_type="view_arena_details",
+                anonymous_id=self.anonymous_id,
+                session_id=session_id,
+            ))
+
+        self.assertEqual(len(self.client.rows), 2)
+
+    @patch("app.arena.service.get_arena_detail", return_value={"id": "arena-1", "name": "Demo Arena"})
+    @patch("app.arena.service.get_supabase_admin_client")
+    def test_guest_arena_view_is_attributed_after_login_without_duplicate(self, admin_client, _arena):
+        admin_client.return_value = self.client
+        payload = ArenaContactEventCreate(
+            event_type="view_arena_details",
+            anonymous_id=self.anonymous_id,
+            session_id=self.session_id,
+        )
+        track_arena_contact_event(None, "arena-1", payload)
+        context = AuthContext(
+            access_token="token",
+            user=SimpleNamespace(id="user-1"),
+            role="player",
+            profile={"id": "player-1"},
+        )
+
+        result = track_arena_contact_event(context, "arena-1", payload)
+
+        self.assertEqual(result["user_id"], "user-1")
+        self.assertEqual(len(self.client.rows), 1)
 
     def test_unknown_audit_event_is_rejected(self):
         with self.assertRaises(ValidationError):

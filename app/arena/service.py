@@ -1594,7 +1594,22 @@ def track_arena_contact_event(
     arena = get_arena_detail(arena_id)
     client = get_supabase_admin_client()
     anonymous_id = str(payload.anonymous_id)
+    session_id = str(payload.session_id) if payload.session_id else None
     user_id = str(context.user.id) if context else None
+
+    def find_session_event():
+        if payload.event_type != "view_arena_details" or not session_id:
+            return None
+        existing = (
+            client.table("arena_contact_events")
+            .select("*")
+            .eq("arena_id", arena_id)
+            .eq("event_type", payload.event_type)
+            .eq("session_id", session_id)
+            .maybe_single()
+            .execute()
+        )
+        return existing.data if existing and existing.data else None
 
     try:
         if user_id:
@@ -1619,16 +1634,39 @@ def track_arena_contact_event(
             if existing and existing.data:
                 return existing.data
 
-        response = client.table("arena_contact_events").insert({
+        existing_session_event = find_session_event()
+        if existing_session_event:
+            if user_id and not existing_session_event.get("user_id"):
+                updated = (
+                    client.table("arena_contact_events")
+                    .update({"user_id": user_id})
+                    .eq("id", existing_session_event["id"])
+                    .execute()
+                )
+                if updated and updated.data:
+                    return updated.data[0]
+            return existing_session_event
+
+        event_data = {
             "arena_id": arena_id,
             "arena_name": arena.get("name") or "Arena",
             "user_id": user_id,
             "anonymous_id": anonymous_id,
             "event_type": payload.event_type,
-        }).execute()
+        }
+        if session_id:
+            event_data["session_id"] = session_id
+        response = client.table("arena_contact_events").insert(event_data).execute()
     except APIError as exc:
         detail = str(exc)
-        if "arena_contact_events" in detail:
+        if session_id and ("23505" in detail or "duplicate key" in detail.lower()):
+            try:
+                existing_session_event = find_session_event()
+                if existing_session_event:
+                    return existing_session_event
+            except APIError:
+                pass
+        if "arena_contact_events" in detail or "session_id" in detail:
             raise HTTPException(
                 status_code=503,
                 detail="Contact tracking is not ready. Apply the latest Supabase migration.",

@@ -88,6 +88,7 @@ class ArenaContactEventCreate(BaseModel):
         "direction_check",
     ]
     anonymous_id: UUID
+    session_id: UUID | None = None
     event_id: UUID | None = None
 
 
