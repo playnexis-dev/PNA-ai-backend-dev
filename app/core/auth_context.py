@@ -1,11 +1,16 @@
 from dataclasses import dataclass
+import logging
+from types import SimpleNamespace
 from typing import Any, Literal
 
 from fastapi import Header, HTTPException
+from postgrest.exceptions import APIError
 
 from app.core.supabase import get_supabase_admin_client, get_supabase_client, supabase
 
 UserRole = Literal["player", "owner", "admin"]
+logger = logging.getLogger(__name__)
+_auth_context_rpc_fallback_logged = False
 
 
 @dataclass
@@ -40,12 +45,46 @@ def get_current_auth_context(
     authorization: str | None = Header(default=None),
 ):
     token = get_bearer_token(authorization)
+    client = get_supabase_client(token)
+
+    try:
+        response = client.rpc("get_my_auth_context").execute()
+        data = response.data if response else None
+        if isinstance(data, list):
+            data = data[0] if data else None
+        if data:
+            role = data.get("role")
+            profile = data.get("profile")
+            if role not in ("player", "owner", "admin"):
+                raise HTTPException(status_code=403, detail="Invalid user role")
+            if role == "admin" and (not profile or profile.get("status") != "active"):
+                raise HTTPException(status_code=403, detail="Admin account is not active")
+            user = SimpleNamespace(
+                id=data.get("user_id"),
+                email=data.get("email"),
+                user_metadata=data.get("user_metadata") or {},
+                email_confirmed_at=data.get("email_confirmed_at"),
+            )
+            return AuthContext(
+                access_token=token,
+                user=user,
+                role=role,
+                profile=profile,
+                email_verified=bool(data.get("email_verified")),
+            )
+    except APIError as exc:
+        # Preview deployments remain usable before the performance migration is
+        # applied. Other auth failures are still validated by the legacy path.
+        global _auth_context_rpc_fallback_logged
+        if not _auth_context_rpc_fallback_logged:
+            logger.warning("Auth context RPC unavailable; using compatibility lookup: %s", exc)
+            _auth_context_rpc_fallback_logged = True
+
     user_response = supabase.auth.get_user(token)
 
     if not user_response.user:
         raise HTTPException(status_code=401, detail="Invalid authorization token")
 
-    client = get_supabase_client(token)
     role_response = (
         client.table("user_roles")
         .select("role")

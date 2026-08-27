@@ -1,4 +1,12 @@
 {
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "regions": ["hnd1"],
+  "crons": [
+    {
+      "path": "/cron/slots/roll-forward",
+      "schedule": "0 1 * * *"
+    }
+  ],
   "builds": [
     {
       "src": "app/main.py",

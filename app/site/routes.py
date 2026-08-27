@@ -8,5 +8,5 @@ router = APIRouter(prefix="/public", tags=["Public Website"])
 
 
 @router.post("/visits/home", response_model=HomeVisitResponse)
-async def home_page_visit():
+def home_page_visit():
     return HomeVisitResponse(visitor_count=record_home_page_visit())

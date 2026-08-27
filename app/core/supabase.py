@@ -1,10 +1,23 @@
 import logging
+from threading import Lock
 
 from supabase import Client, create_client
+from supabase.client import ClientOptions
 
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
+
+_client_options = ClientOptions(
+    auto_refresh_token=False,
+    persist_session=False,
+    postgrest_client_timeout=15,
+    storage_client_timeout=30,
+    function_client_timeout=15,
+)
+_public_data_client: Client | None = None
+_admin_client: Client | None = None
+_client_lock = Lock()
 
 
 class _PublicSupabaseProxy:
@@ -16,6 +29,7 @@ class _PublicSupabaseProxy:
             self._client = create_client(
                 settings.SUPABASE_URL,
                 get_supabase_public_key(),
+                options=_client_options,
             )
         return self._client
 
@@ -65,9 +79,23 @@ supabase: Client = _PublicSupabaseProxy()
 
 
 def get_supabase_client(access_token: str | None = None):
+    global _public_data_client
+
+    if not access_token:
+        if _public_data_client is None:
+            with _client_lock:
+                if _public_data_client is None:
+                    _public_data_client = create_client(
+                        settings.SUPABASE_URL,
+                        get_supabase_public_key(),
+                        options=_client_options,
+                    )
+        return _public_data_client
+
     client: Client = create_client(
         settings.SUPABASE_URL,
         get_supabase_public_key(),
+        options=_client_options,
     )
 
     if access_token:
@@ -81,12 +109,19 @@ def is_supabase_admin_configured() -> bool:
 
 
 def get_supabase_admin_client():
+    global _admin_client
+
     service_key = get_supabase_admin_key()
     if not service_key:
         raise RuntimeError(
             "SUPABASE_SERVICE_KEY or a Supabase Secret Key must be configured for admin operations"
         )
-    return create_client(
-        settings.SUPABASE_URL,
-        service_key,
-    )
+    if _admin_client is None:
+        with _client_lock:
+            if _admin_client is None:
+                _admin_client = create_client(
+                    settings.SUPABASE_URL,
+                    service_key,
+                    options=_client_options,
+                )
+    return _admin_client
