@@ -5,8 +5,11 @@ from datetime import date, timedelta
 from typing import Any
 
 from fastapi import HTTPException
+from postgrest.exceptions import APIError
 
 from app.admin.schemas import AdminInviteRequest, AdminStatusUpdate
+from app.arena.service import OWNER_ARENA_LIST_SELECT
+from app.booking.service import OWNER_BOOKING_LIST_SELECT
 from app.core.auth_context import AuthContext, require_role
 from app.core.supabase import (
     get_supabase_admin_client,
@@ -363,10 +366,30 @@ def list_owners_for_admin(context: AuthContext):
     return client.table("owners").select("id,user_id,email,full_name,company_name").order("full_name").execute().data or []
 
 
-def list_all_arenas(context: AuthContext):
+def list_all_arenas(
+    context: AuthContext,
+    *,
+    owner_id: str | None = None,
+    city: str | None = None,
+    status: str | None = None,
+    management_mode: str | None = None,
+    limit: int | None = None,
+):
     _admin(context)
     client = get_supabase_client(context.access_token)
-    arenas = client.table("arenas").select("*, arena_slots(*), turfs(*)").order("created_at", desc=True).execute().data or []
+    query = client.table("arenas").select(OWNER_ARENA_LIST_SELECT)
+    if owner_id:
+        query = query.eq("owner_id", owner_id)
+    if city:
+        query = query.eq("city_normalized", city.strip().casefold())
+    if status:
+        query = query.eq("status", status)
+    if management_mode:
+        query = query.eq("management_mode", management_mode)
+    query = query.order("created_at", desc=True)
+    if limit:
+        query = query.limit(limit)
+    arenas = query.execute().data or []
     owner_ids = list({item.get("owner_id") for item in arenas if item.get("owner_id")})
     owners = client.table("owners").select("id,user_id,email,full_name,company_name").in_("id", owner_ids).execute().data if owner_ids else []
     owner_map = {item["id"]: item for item in (owners or [])}
@@ -436,19 +459,47 @@ def set_arena_management(
     return updated[0]
 
 
-def list_all_bookings(context: AuthContext):
+def list_all_bookings(context: AuthContext, *, limit: int | None = None):
     _admin(context)
-    return get_supabase_client(context.access_token).table("bookings").select("*, arenas(*), players(*), payments(*)").order("booking_date", desc=True).execute().data or []
+    query = (
+        get_supabase_client(context.access_token)
+        .table("bookings")
+        .select(OWNER_BOOKING_LIST_SELECT)
+        .order("booking_date", desc=True)
+    )
+    if limit:
+        query = query.limit(limit)
+    return query.execute().data or []
+
+
+def get_booking_for_admin(context: AuthContext, booking_id: str):
+    _admin(context)
+    booking = (
+        get_supabase_client(context.access_token)
+        .table("bookings")
+        .select("id,arena_id")
+        .eq("id", booking_id)
+        .maybe_single()
+        .execute()
+        .data
+    )
+    if not booking:
+        raise HTTPException(status_code=404, detail="Booking not found")
+    return booking
 
 
 def admin_dashboard(context: AuthContext):
     admin = _admin(context)
-    arenas = list_all_arenas(context)
-    bookings = list_all_bookings(context)
+    client = get_supabase_client(context.access_token)
+    arenas = list_all_arenas(context, limit=20)
+    bookings = list_all_bookings(context, limit=25)
     statuses = Counter(item.get("status") for item in bookings)
-    return {
-        "profile": admin,
-        "summary": {
+    try:
+        summary = client.rpc("admin_dashboard_summary").execute().data
+    except APIError:
+        summary = None
+    if not isinstance(summary, dict):
+        summary = {
             "total_arenas": len(arenas),
             "active_arenas": sum(bool(item.get("is_active")) for item in arenas),
             "total_bookings": len(bookings),
@@ -457,7 +508,10 @@ def admin_dashboard(context: AuthContext):
             "completed_bookings": statuses.get("completed", 0),
             "total_revenue": sum(float(item.get("total_amount") or 0) for item in bookings if item.get("payment_status") == "paid"),
             "unread_notifications": 0,
-        },
+        }
+    return {
+        "profile": admin,
+        "summary": summary,
         "arenas": arenas,
         "bookings": bookings,
         "payments": [],

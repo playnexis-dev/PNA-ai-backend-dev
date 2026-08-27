@@ -10,7 +10,7 @@ class Settings(BaseSettings):
 
     APP_ENV: str = "development"
 
-    # Optional at app bootstrap. Enforced only when SQLAlchemy layer is used.
+    # Optional for standalone migration/schema scripts; runtime uses Supabase APIs.
     DATABASE_URL: Optional[str] = None
 
     SUPABASE_URL: str
@@ -33,6 +33,7 @@ class Settings(BaseSettings):
     SMTP_USE_TLS: bool = True
     SMTP_USE_SSL: bool = False
     EMAIL_VERIFICATION_TOKEN_TTL_SECONDS: int = 86400
+    CRON_SECRET: Optional[str] = None
 
     @field_validator("FRONTEND_URL", "BACKEND_URL", mode="before")
     @classmethod

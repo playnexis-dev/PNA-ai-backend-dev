@@ -1,7 +1,8 @@
 from datetime import date
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
 from pydantic import ValidationError
+from starlette.concurrency import run_in_threadpool
 
 from app.arena.schemas import (
     ArenaContactEventCreate,
@@ -48,6 +49,7 @@ from app.arena.service import (
     set_arena_active,
     set_arena_booking_enabled,
     set_turf_active,
+    search_active_arenas,
     update_arena,
     update_slot,
     update_turf,
@@ -62,8 +64,17 @@ from app.core.auth_context import AuthContext, get_current_auth_context, get_opt
 router = APIRouter(prefix="/arenas", tags=["Arenas"])
 
 
+def _set_public_cache(response: Response, *, browser_seconds: int, cdn_seconds: int):
+    response.headers["Cache-Control"] = f"public, max-age={browser_seconds}"
+    response.headers["Vercel-CDN-Cache-Control"] = (
+        f"public, max-age={cdn_seconds}, stale-while-revalidate={cdn_seconds * 5}, "
+        f"stale-if-error={cdn_seconds * 10}"
+    )
+
+
 @router.get("")
-async def public_arenas(
+def public_arenas(
+    response: Response,
     city: str | None = Query(default=None),
     sport: str | None = Query(default=None),
     latitude: float | None = Query(default=None, ge=-90, le=90),
@@ -72,24 +83,52 @@ async def public_arenas(
 ):
     if (latitude is None) != (longitude is None):
         raise HTTPException(status_code=422, detail="Latitude and longitude must be provided together")
-    return list_active_arenas(
+    result = list_active_arenas(
         city=city,
         sport=sport,
         latitude=latitude,
         longitude=longitude,
         radius_km=radius_km,
     )
+    _set_public_cache(response, browser_seconds=30, cdn_seconds=60)
+    return result
+
+
+@router.get("/search")
+def public_arena_search(
+    response: Response,
+    city: str | None = Query(default=None),
+    sport: str | None = Query(default=None),
+    latitude: float | None = Query(default=None, ge=-90, le=90),
+    longitude: float | None = Query(default=None, ge=-180, le=180),
+    radius_km: float = Query(default=20, ge=1, le=50),
+    limit: int = Query(default=12, ge=1, le=50),
+    cursor: str | None = Query(default=None, max_length=128),
+):
+    if (latitude is None) != (longitude is None):
+        raise HTTPException(status_code=422, detail="Latitude and longitude must be provided together")
+    result = search_active_arenas(
+        city=city,
+        sport=sport,
+        latitude=latitude,
+        longitude=longitude,
+        radius_km=radius_km,
+        limit=limit,
+        cursor=cursor,
+    )
+    _set_public_cache(response, browser_seconds=30, cdn_seconds=60)
+    return result
 
 
 @router.get("/owner")
-async def owner_arenas(
+def owner_arenas(
     context: AuthContext = Depends(get_current_auth_context),
 ):
     return list_owner_arenas(context)
 
 
 @router.get("/owner/{arena_id}")
-async def owner_arena_detail(
+def owner_arena_detail(
     arena_id: str,
     context: AuthContext = Depends(get_current_auth_context),
 ):
@@ -97,7 +136,7 @@ async def owner_arena_detail(
 
 
 @router.post("")
-async def owner_create_arena(
+def owner_create_arena(
     payload: ArenaCreate,
     context: AuthContext = Depends(get_current_auth_context),
 ):
@@ -126,12 +165,14 @@ async def owner_create_arena_with_qr(
 
 
 @router.get("/{arena_id}")
-async def arena_detail(arena_id: str):
-    return get_public_arena_detail(arena_id)
+def arena_detail(arena_id: str, response: Response):
+    result = get_public_arena_detail(arena_id)
+    _set_public_cache(response, browser_seconds=30, cdn_seconds=60)
+    return result
 
 
 @router.get("/{arena_id}/contact")
-async def authenticated_arena_contact(
+def authenticated_arena_contact(
     arena_id: str,
     context: AuthContext = Depends(get_current_auth_context),
 ):
@@ -140,7 +181,7 @@ async def authenticated_arena_contact(
 
 
 @router.post("/{arena_id}/contact-events")
-async def arena_contact_event(
+def arena_contact_event(
     arena_id: str,
     payload: ArenaContactEventCreate,
     context: AuthContext | None = Depends(get_optional_auth_context),
@@ -149,7 +190,7 @@ async def arena_contact_event(
 
 
 @router.patch("/{arena_id}")
-async def owner_update_arena(
+def owner_update_arena(
     arena_id: str,
     payload: ArenaUpdate,
     context: AuthContext = Depends(get_current_auth_context),
@@ -158,7 +199,7 @@ async def owner_update_arena(
 
 
 @router.patch("/{arena_id}/active")
-async def owner_set_arena_active(
+def owner_set_arena_active(
     arena_id: str,
     is_active: bool,
     context: AuthContext = Depends(get_current_auth_context),
@@ -167,7 +208,7 @@ async def owner_set_arena_active(
 
 
 @router.patch("/{arena_id}/booking-enabled")
-async def owner_set_arena_booking_enabled(
+def owner_set_arena_booking_enabled(
     arena_id: str,
     booking_enabled: bool,
     context: AuthContext = Depends(get_current_auth_context),
@@ -176,7 +217,7 @@ async def owner_set_arena_booking_enabled(
 
 
 @router.delete("/{arena_id}")
-async def owner_delete_arena(
+def owner_delete_arena(
     arena_id: str,
     context: AuthContext = Depends(get_current_auth_context),
 ):
@@ -184,7 +225,7 @@ async def owner_delete_arena(
 
 
 @router.get("/{arena_id}/slots")
-async def arena_available_slots(
+def arena_available_slots(
     arena_id: str,
     slot_date: date | None = Query(default=None),
     turf_id: str | None = Query(default=None),
@@ -193,12 +234,12 @@ async def arena_available_slots(
 
 
 @router.get("/{arena_id}/turfs")
-async def arena_turfs(arena_id: str):
+def arena_turfs(arena_id: str):
     return list_public_turfs(arena_id)
 
 
 @router.get("/{arena_id}/owner-turfs")
-async def owner_arena_turfs(
+def owner_arena_turfs(
     arena_id: str,
     context: AuthContext = Depends(get_current_auth_context),
 ):
@@ -206,7 +247,7 @@ async def owner_arena_turfs(
 
 
 @router.post("/{arena_id}/turfs")
-async def owner_create_turf(
+def owner_create_turf(
     arena_id: str,
     payload: TurfCreate,
     context: AuthContext = Depends(get_current_auth_context),
@@ -215,7 +256,7 @@ async def owner_create_turf(
 
 
 @router.patch("/{arena_id}/turfs/{turf_id}")
-async def owner_update_turf(
+def owner_update_turf(
     arena_id: str,
     turf_id: str,
     payload: TurfUpdate,
@@ -225,7 +266,7 @@ async def owner_update_turf(
 
 
 @router.patch("/{arena_id}/turfs/{turf_id}/active")
-async def owner_set_turf_active(
+def owner_set_turf_active(
     arena_id: str,
     turf_id: str,
     is_active: bool,
@@ -235,7 +276,7 @@ async def owner_set_turf_active(
 
 
 @router.delete("/{arena_id}/turfs/{turf_id}")
-async def owner_delete_turf(
+def owner_delete_turf(
     arena_id: str,
     turf_id: str,
     context: AuthContext = Depends(get_current_auth_context),
@@ -248,21 +289,32 @@ async def owner_upload_turf_media(
     arena_id: str,
     turf_id: str,
     file: UploadFile = File(...),
+    thumbnail: UploadFile | None = File(default=None),
+    display: UploadFile | None = File(default=None),
+    image_width: int | None = Form(default=None),
+    image_height: int | None = Form(default=None),
     context: AuthContext = Depends(get_current_auth_context),
 ):
     content = await file.read()
-    return upload_turf_media(
+    thumbnail_content = await thumbnail.read() if thumbnail else None
+    display_content = await display.read() if display else None
+    return await run_in_threadpool(
+        upload_turf_media,
         context,
         arena_id,
         turf_id,
         file.filename or "turf-media",
         file.content_type or "application/octet-stream",
         content,
+        thumbnail_content,
+        display_content,
+        image_width,
+        image_height,
     )
 
 
 @router.delete("/{arena_id}/turfs/{turf_id}/media")
-async def owner_remove_turf_media(
+def owner_remove_turf_media(
     arena_id: str,
     turf_id: str,
     payload: ArenaImageDelete,
@@ -274,7 +326,7 @@ async def owner_remove_turf_media(
 
 
 @router.get("/{arena_id}/maintenance")
-async def owner_maintenance_windows(
+def owner_maintenance_windows(
     arena_id: str,
     context: AuthContext = Depends(get_current_auth_context),
 ):
@@ -282,7 +334,7 @@ async def owner_maintenance_windows(
 
 
 @router.post("/{arena_id}/maintenance")
-async def owner_create_maintenance_window(
+def owner_create_maintenance_window(
     arena_id: str,
     payload: MaintenanceCreate,
     context: AuthContext = Depends(get_current_auth_context),
@@ -291,7 +343,7 @@ async def owner_create_maintenance_window(
 
 
 @router.patch("/{arena_id}/maintenance/{maintenance_id}/cancel")
-async def owner_cancel_maintenance_window(
+def owner_cancel_maintenance_window(
     arena_id: str,
     maintenance_id: str,
     payload: MaintenanceCancel | None = None,
@@ -301,7 +353,7 @@ async def owner_cancel_maintenance_window(
 
 
 @router.get("/{arena_id}/owner-slots")
-async def owner_arena_slots(
+def owner_arena_slots(
     arena_id: str,
     slot_date: date | None = Query(default=None),
     turf_id: str | None = Query(default=None),
@@ -314,15 +366,26 @@ async def owner_arena_slots(
 async def owner_upload_arena_image(
     arena_id: str,
     file: UploadFile = File(...),
+    thumbnail: UploadFile | None = File(default=None),
+    display: UploadFile | None = File(default=None),
+    image_width: int | None = Form(default=None),
+    image_height: int | None = Form(default=None),
     context: AuthContext = Depends(get_current_auth_context),
 ):
     content = await file.read()
-    return upload_arena_image(
+    thumbnail_content = await thumbnail.read() if thumbnail else None
+    display_content = await display.read() if display else None
+    return await run_in_threadpool(
+        upload_arena_image,
         context,
         arena_id,
         file.filename or "arena.jpg",
         file.content_type or "application/octet-stream",
         content,
+        thumbnail_content,
+        display_content,
+        image_width,
+        image_height,
     )
 
 
@@ -330,15 +393,26 @@ async def owner_upload_arena_image(
 async def owner_upload_arena_media(
     arena_id: str,
     file: UploadFile = File(...),
+    thumbnail: UploadFile | None = File(default=None),
+    display: UploadFile | None = File(default=None),
+    image_width: int | None = Form(default=None),
+    image_height: int | None = Form(default=None),
     context: AuthContext = Depends(get_current_auth_context),
 ):
     content = await file.read()
-    return upload_arena_media(
+    thumbnail_content = await thumbnail.read() if thumbnail else None
+    display_content = await display.read() if display else None
+    return await run_in_threadpool(
+        upload_arena_media,
         context,
         arena_id,
         file.filename or "arena-media",
         file.content_type or "application/octet-stream",
         content,
+        thumbnail_content,
+        display_content,
+        image_width,
+        image_height,
     )
 
 
@@ -359,7 +433,7 @@ async def owner_upload_payment_qr(
 
 
 @router.delete("/{arena_id}/images")
-async def owner_remove_arena_image(
+def owner_remove_arena_image(
     arena_id: str,
     payload: ArenaImageDelete,
     context: AuthContext = Depends(get_current_auth_context),
@@ -370,7 +444,7 @@ async def owner_remove_arena_image(
 
 
 @router.delete("/{arena_id}/media")
-async def owner_remove_arena_media(
+def owner_remove_arena_media(
     arena_id: str,
     payload: ArenaImageDelete,
     context: AuthContext = Depends(get_current_auth_context),
@@ -381,7 +455,7 @@ async def owner_remove_arena_media(
 
 
 @router.patch("/{arena_id}/images/reorder")
-async def owner_reorder_arena_images(
+def owner_reorder_arena_images(
     arena_id: str,
     payload: ArenaImagesReorder,
     context: AuthContext = Depends(get_current_auth_context),
@@ -390,7 +464,7 @@ async def owner_reorder_arena_images(
 
 
 @router.patch("/{arena_id}/media/reorder")
-async def owner_reorder_arena_media(
+def owner_reorder_arena_media(
     arena_id: str,
     payload: ArenaImagesReorder,
     context: AuthContext = Depends(get_current_auth_context),
@@ -399,7 +473,7 @@ async def owner_reorder_arena_media(
 
 
 @router.post("/{arena_id}/slots")
-async def owner_create_slot(
+def owner_create_slot(
     arena_id: str,
     payload: SlotCreate,
     context: AuthContext = Depends(get_current_auth_context),
@@ -408,7 +482,7 @@ async def owner_create_slot(
 
 
 @router.post("/{arena_id}/slots/copy")
-async def owner_copy_slots(
+def owner_copy_slots(
     arena_id: str,
     payload: SlotCopy,
     context: AuthContext = Depends(get_current_auth_context),
@@ -417,7 +491,7 @@ async def owner_copy_slots(
 
 
 @router.patch("/{arena_id}/slots/recurring-status")
-async def owner_set_recurring_slot_status(
+def owner_set_recurring_slot_status(
     arena_id: str,
     payload: RecurringSlotStatusUpdate,
     context: AuthContext = Depends(get_current_auth_context),
@@ -426,7 +500,7 @@ async def owner_set_recurring_slot_status(
 
 
 @router.put("/{arena_id}/slots/recurring-statuses")
-async def owner_set_recurring_slot_statuses(
+def owner_set_recurring_slot_statuses(
     arena_id: str,
     payload: RecurringSlotStatusesUpdate,
     context: AuthContext = Depends(get_current_auth_context),
@@ -435,7 +509,7 @@ async def owner_set_recurring_slot_statuses(
 
 
 @router.patch("/{arena_id}/slots/{slot_id}")
-async def owner_update_slot(
+def owner_update_slot(
     arena_id: str,
     slot_id: str,
     payload: SlotUpdate,
@@ -445,7 +519,7 @@ async def owner_update_slot(
 
 
 @router.delete("/{arena_id}/slots/{slot_id}")
-async def owner_delete_slot(
+def owner_delete_slot(
     arena_id: str,
     slot_id: str,
     context: AuthContext = Depends(get_current_auth_context),

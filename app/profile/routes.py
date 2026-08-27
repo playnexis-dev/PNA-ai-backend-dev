@@ -8,14 +8,14 @@ router = APIRouter(prefix="/profile", tags=["Profile"])
 
 
 @router.get("/me")
-async def profile_me(
+def profile_me(
     context: AuthContext = Depends(get_current_auth_context),
 ):
     return get_current_profile(context)
 
 
 @router.patch("/me")
-async def update_profile_me(
+def update_profile_me(
     payload: ProfileUpdate,
     context: AuthContext = Depends(get_current_auth_context),
 ):
@@ -23,7 +23,7 @@ async def update_profile_me(
 
 
 @router.delete("/me")
-async def delete_profile_me(
+def delete_profile_me(
     payload: AccountDeleteRequest,
     context: AuthContext = Depends(get_current_auth_context),
 ):

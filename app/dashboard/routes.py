@@ -7,7 +7,7 @@ router = APIRouter(prefix="/dashboard", tags=["Dashboard"])
 
 
 @router.get("/player")
-async def player_dashboard(
+def player_dashboard(
     city: str | None = Query(default=None),
     latitude: float | None = Query(default=None, ge=-90, le=90),
     longitude: float | None = Query(default=None, ge=-180, le=180),
@@ -26,7 +26,7 @@ async def player_dashboard(
 
 
 @router.get("/owner")
-async def owner_dashboard(
+def owner_dashboard(
     context: AuthContext = Depends(get_current_auth_context),
 ):
     return get_owner_dashboard(context)

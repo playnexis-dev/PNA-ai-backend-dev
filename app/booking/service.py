@@ -8,6 +8,21 @@ from app.core.auth_context import AuthContext, require_role
 from app.core.supabase import get_supabase_admin_client, get_supabase_client
 
 
+PLAYER_BOOKING_LIST_SELECT = (
+    "id,player_id,owner_id,arena_id,slot_id,booking_date,start_time,end_time,sport,"
+    "status,payment_status,total_amount,notes,metadata,created_at,updated_at,"
+    "arenas(id,name,address,city,images,metadata),"
+    "payments(id,booking_id,amount,status,provider,created_at)"
+)
+OWNER_BOOKING_LIST_SELECT = (
+    "id,player_id,owner_id,arena_id,slot_id,booking_date,start_time,end_time,sport,"
+    "status,payment_status,total_amount,notes,metadata,created_at,updated_at,"
+    "arenas(id,name,address,city,images,metadata),"
+    "players(id,user_id,email,full_name),"
+    "payments(id,booking_id,amount,status,provider,created_at)"
+)
+
+
 def _client(context: AuthContext):
     return get_supabase_client(context.access_token)
 
@@ -25,7 +40,7 @@ def list_player_bookings(context: AuthContext):
     response = (
         _client(context)
         .table("bookings")
-        .select("*, arenas(*), payments(*)")
+        .select(PLAYER_BOOKING_LIST_SELECT)
         .eq("player_id", player["id"])
         .order("booking_date", desc=True)
         .execute()
@@ -43,7 +58,7 @@ def list_owner_bookings(context: AuthContext):
     response = (
         _client(context)
         .table("bookings")
-        .select("*, arenas(*), players(*), payments(*)")
+        .select(OWNER_BOOKING_LIST_SELECT)
         .eq("owner_id", owner["id"])
         .order("booking_date", desc=True)
         .execute()

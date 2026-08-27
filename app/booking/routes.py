@@ -16,21 +16,21 @@ router = APIRouter(prefix="/bookings", tags=["Bookings"])
 
 
 @router.get("/player")
-async def player_bookings(
+def player_bookings(
     context: AuthContext = Depends(get_current_auth_context),
 ):
     return list_player_bookings(context)
 
 
 @router.get("/owner")
-async def owner_bookings(
+def owner_bookings(
     context: AuthContext = Depends(get_current_auth_context),
 ):
     return list_owner_bookings(context)
 
 
 @router.post("")
-async def player_create_booking(
+def player_create_booking(
     payload: BookingCreate,
     context: AuthContext = Depends(get_current_auth_context),
 ):
@@ -39,7 +39,7 @@ async def player_create_booking(
 
 
 @router.patch("/player/{booking_id}/cancel")
-async def player_cancel_booking(
+def player_cancel_booking(
     booking_id: str,
     context: AuthContext = Depends(get_current_auth_context),
 ):
@@ -47,7 +47,7 @@ async def player_cancel_booking(
 
 
 @router.delete("/player/{booking_id}")
-async def player_delete_booking(
+def player_delete_booking(
     booking_id: str,
     context: AuthContext = Depends(get_current_auth_context),
 ):
@@ -55,7 +55,7 @@ async def player_delete_booking(
 
 
 @router.patch("/{booking_id}/status")
-async def owner_update_booking_status(
+def owner_update_booking_status(
     booking_id: str,
     payload: BookingStatusUpdate,
     context: AuthContext = Depends(get_current_auth_context),
@@ -64,7 +64,7 @@ async def owner_update_booking_status(
 
 
 @router.post("/{booking_id}/payments/simulate")
-async def player_simulate_payment(
+def player_simulate_payment(
     booking_id: str,
     payload: PaymentCreate,
     context: AuthContext = Depends(get_current_auth_context),

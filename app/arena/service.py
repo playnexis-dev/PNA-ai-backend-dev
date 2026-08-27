@@ -1,4 +1,6 @@
 from datetime import date, datetime, time, timedelta
+from base64 import urlsafe_b64decode, urlsafe_b64encode
+from binascii import Error as Base64Error
 from pathlib import Path
 from uuid import uuid4
 
@@ -39,6 +41,18 @@ ARENA_DETAIL_METADATA_FIELDS = (
 )
 
 MEDIA_CACHE_CONTROL_SECONDS = "31536000"
+MEDIA_VARIANTS_METADATA_KEY = "media_variants"
+
+# List endpoints intentionally exclude slots, reviews, and turf media. Those
+# records are loaded by their dedicated detail endpoints only when needed.
+ARENA_LIST_SELECT = (
+    "id,name,sport,address,city,state,country,latitude,longitude,"
+    "base_price,price_unit,status,is_active,booking_enabled,rating,review_count,"
+    "amenities,images,metadata,created_at,"
+    "turfs(id,arena_id,name,sport,price_per_slot,size,flooring,capacity,"
+    "status,is_active,metadata)"
+)
+OWNER_ARENA_LIST_SELECT = f"{ARENA_LIST_SELECT},owner_id,management_mode"
 
 
 def _client(context: AuthContext):
@@ -56,6 +70,61 @@ def _storage_upload_error(message: str, exc: Exception) -> HTTPException:
             ),
         )
     return HTTPException(status_code=400, detail=f"{message}: {detail}")
+
+
+def _upload_media_object(object_path: str, content: bytes, content_type: str) -> str:
+    client = get_supabase_admin_client()
+    client.storage.from_(settings.ARENA_MEDIA_BUCKET).upload(
+        object_path,
+        content,
+        file_options={
+            "content-type": content_type,
+            "cache-control": MEDIA_CACHE_CONTROL_SECONDS,
+            "upsert": "false",
+        },
+    )
+    return client.storage.from_(settings.ARENA_MEDIA_BUCKET).get_public_url(object_path)
+
+
+def _upload_image_variants(
+    object_prefix: str,
+    thumbnail_content: bytes | None,
+    display_content: bytes | None,
+    width: int | None,
+    height: int | None,
+) -> tuple[dict, list[str]]:
+    variant: dict[str, str | int] = {}
+    uploaded_paths: list[str] = []
+    if thumbnail_content:
+        thumbnail_path = f"{object_prefix}/thumbnail-480.webp"
+        variant["thumbnail_url"] = _upload_media_object(thumbnail_path, thumbnail_content, "image/webp")
+        uploaded_paths.append(thumbnail_path)
+    if display_content:
+        display_path = f"{object_prefix}/display-1280.webp"
+        variant["display_url"] = _upload_media_object(display_path, display_content, "image/webp")
+        uploaded_paths.append(display_path)
+    if width and width > 0:
+        variant["width"] = width
+    if height and height > 0:
+        variant["height"] = height
+    return variant, uploaded_paths
+
+
+def _remove_media_variant_metadata(metadata: dict, media_url: str) -> list[str]:
+    variants = dict(metadata.get(MEDIA_VARIANTS_METADATA_KEY) or {})
+    variant = dict(variants.pop(media_url, {}) or {})
+    if variants:
+        metadata[MEDIA_VARIANTS_METADATA_KEY] = variants
+    else:
+        metadata.pop(MEDIA_VARIANTS_METADATA_KEY, None)
+    return [
+        path
+        for path in (
+            _storage_path_from_public_url(str(variant.get("thumbnail_url") or "")),
+            _storage_path_from_public_url(str(variant.get("display_url") or "")),
+        )
+        if path
+    ]
 
 
 def _clean_payload(payload):
@@ -160,7 +229,7 @@ def list_active_arenas(
     client = get_supabase_client()
     query = (
         client.table("arenas")
-        .select("*, arena_slots(*), turfs(*)")
+        .select(ARENA_LIST_SELECT)
         .eq("is_active", True)
         .eq("status", "active")
     )
@@ -180,6 +249,78 @@ def list_active_arenas(
     return [_sanitize_public_arena(arena) for arena in ranked]
 
 
+def _decode_list_cursor(cursor: str | None) -> int:
+    if not cursor:
+        return 0
+    try:
+        value = urlsafe_b64decode(cursor.encode("ascii") + b"===").decode("ascii")
+        offset = int(value)
+    except (Base64Error, ValueError, UnicodeDecodeError):
+        raise HTTPException(status_code=422, detail="Invalid pagination cursor") from None
+    if offset < 0:
+        raise HTTPException(status_code=422, detail="Invalid pagination cursor")
+    return offset
+
+
+def _encode_list_cursor(offset: int) -> str:
+    return urlsafe_b64encode(str(offset).encode("ascii")).decode("ascii").rstrip("=")
+
+
+def search_active_arenas(
+    *,
+    city: str | None = None,
+    sport: str | None = None,
+    latitude: float | None = None,
+    longitude: float | None = None,
+    radius_km: float = 20,
+    limit: int = 12,
+    cursor: str | None = None,
+):
+    offset = _decode_list_cursor(cursor)
+    try:
+        rows = (
+            get_supabase_client()
+            .rpc("search_public_arenas", {
+                "p_city": city,
+                "p_sport": sport,
+                "p_latitude": latitude,
+                "p_longitude": longitude,
+                "p_radius_km": radius_km,
+                "p_limit": limit,
+                "p_offset": offset,
+            })
+            .execute()
+            .data
+            or []
+        )
+        items = [row.get("arena") for row in rows if row.get("arena")]
+        total = int(rows[0].get("total_count") or 0) if rows else 0
+        next_offset = offset + len(items)
+        return {
+            "items": items,
+            "next_cursor": _encode_list_cursor(next_offset) if next_offset < total else None,
+            "total": total,
+        }
+    except APIError:
+        # Keep preview deployments operational until the migration is applied.
+        pass
+
+    arenas = list_active_arenas(
+        city=city,
+        sport=sport,
+        latitude=latitude,
+        longitude=longitude,
+        radius_km=radius_km,
+    )
+    page = arenas[offset:offset + limit]
+    next_offset = offset + len(page)
+    return {
+        "items": page,
+        "next_cursor": _encode_list_cursor(next_offset) if next_offset < len(arenas) else None,
+        "total": len(arenas),
+    }
+
+
 def _arena_supports_sport(arena: dict, sport_key: str) -> bool:
     if not sport_key:
         return True
@@ -196,7 +337,7 @@ def get_arena_detail(arena_id: str):
     client = get_supabase_client()
     response = (
         client.table("arenas")
-        .select("*, arena_slots(*), turfs(*), reviews(*, players(full_name, avatar_url))")
+        .select("*, turfs(*), reviews(*, players(full_name, avatar_url))")
         .eq("id", arena_id)
         .maybe_single()
         .execute()
@@ -213,7 +354,7 @@ def list_owner_arenas(context: AuthContext):
     response = (
         _client(context)
         .table("arenas")
-        .select("*, arena_slots(*), turfs(*)")
+        .select(OWNER_ARENA_LIST_SELECT)
         .eq("owner_id", owner["id"])
         .order("created_at", desc=True)
         .execute()
@@ -439,6 +580,10 @@ def upload_arena_media(
     filename: str,
     content_type: str,
     content: bytes,
+    thumbnail_content: bytes | None = None,
+    display_content: bytes | None = None,
+    image_width: int | None = None,
+    image_height: int | None = None,
 ):
     owner = require_role(context, "owner")
     arena = _ensure_owner_arena(context, owner["id"], arena_id)
@@ -456,35 +601,52 @@ def upload_arena_media(
     if extension not in allowed_extensions:
         extension = ".mp4" if media_type == "video" else ".jpg"
 
-    object_path = f"arenas/{arena_id}/{media_type}s/{uuid4().hex}{extension}"
+    object_id = uuid4().hex
+    object_path = f"arenas/{arena_id}/{media_type}s/{object_id}{extension}"
+    variant_prefix = f"arenas/{arena_id}/image-variants/{object_id}"
     admin_client = get_supabase_admin_client()
+    uploaded_paths = [object_path]
 
     try:
-        admin_client.storage.from_(settings.ARENA_MEDIA_BUCKET).upload(
-            object_path,
-            content,
-            file_options={
-                "content-type": content_type,
-                "cache-control": MEDIA_CACHE_CONTROL_SECONDS,
-                "upsert": "false",
-            },
-        )
-        public_url = admin_client.storage.from_(settings.ARENA_MEDIA_BUCKET).get_public_url(object_path)
+        public_url = _upload_media_object(object_path, content, content_type)
+        variant = {}
+        if media_type == "image":
+            variant, variant_paths = _upload_image_variants(
+                variant_prefix,
+                thumbnail_content,
+                display_content,
+                image_width,
+                image_height,
+            )
+            uploaded_paths.extend(variant_paths)
     except Exception as exc:
+        try:
+            admin_client.storage.from_(settings.ARENA_MEDIA_BUCKET).remove(uploaded_paths)
+        except Exception:
+            pass
         raise _storage_upload_error("Failed to upload arena media", exc) from exc
 
     images = list(arena.get("images") or [])
     images.append(public_url)
+    metadata = dict(arena.get("metadata") or {})
+    if variant:
+        variants = dict(metadata.get(MEDIA_VARIANTS_METADATA_KEY) or {})
+        variants[public_url] = variant
+        metadata[MEDIA_VARIANTS_METADATA_KEY] = variants
     response = (
         _client(context)
         .table("arenas")
-        .update({"images": images})
+        .update({"images": images, "metadata": metadata})
         .eq("id", arena_id)
         .eq("owner_id", owner["id"])
         .execute()
     )
 
     if not response.data:
+        try:
+            admin_client.storage.from_(settings.ARENA_MEDIA_BUCKET).remove(uploaded_paths)
+        except Exception:
+            pass
         raise HTTPException(status_code=500, detail="Failed to attach arena media")
 
     return {
@@ -492,6 +654,10 @@ def upload_arena_media(
         "media_url": public_url,
         "media_type": media_type,
         "images": response.data[0].get("images") or [],
+        "thumbnail_url": variant.get("thumbnail_url"),
+        "display_url": variant.get("display_url"),
+        "width": variant.get("width"),
+        "height": variant.get("height"),
     }
 
 
@@ -501,8 +667,22 @@ def upload_arena_image(
     filename: str,
     content_type: str,
     content: bytes,
+    thumbnail_content: bytes | None = None,
+    display_content: bytes | None = None,
+    image_width: int | None = None,
+    image_height: int | None = None,
 ):
-    return upload_arena_media(context, arena_id, filename, content_type, content)
+    return upload_arena_media(
+        context,
+        arena_id,
+        filename,
+        content_type,
+        content,
+        thumbnail_content,
+        display_content,
+        image_width,
+        image_height,
+    )
 
 
 def remove_arena_image(context: AuthContext, arena_id: str, image_url: str):
@@ -511,10 +691,11 @@ def remove_arena_image(context: AuthContext, arena_id: str, image_url: str):
     images = [image for image in list(arena.get("images") or []) if image != image_url]
     update_data = {"images": images}
     metadata = dict(arena.get("metadata") or {})
+    variant_paths = _remove_media_variant_metadata(metadata, image_url)
+    update_data["metadata"] = metadata
     if metadata.get("cover_media_url") == image_url:
         metadata.pop("cover_media_url", None)
         metadata.pop("cover_position", None)
-        update_data["metadata"] = metadata
 
     response = (
         _client(context)
@@ -529,9 +710,10 @@ def remove_arena_image(context: AuthContext, arena_id: str, image_url: str):
         raise HTTPException(status_code=500, detail="Failed to remove arena image")
 
     object_path = _storage_path_from_public_url(image_url)
-    if object_path:
+    storage_paths = [path for path in [object_path, *variant_paths] if path]
+    if storage_paths:
         try:
-            get_supabase_admin_client().storage.from_(settings.ARENA_MEDIA_BUCKET).remove([object_path])
+            get_supabase_admin_client().storage.from_(settings.ARENA_MEDIA_BUCKET).remove(storage_paths)
         except Exception:
             # Removing the database reference is the user-visible source of truth.
             pass
@@ -767,6 +949,10 @@ def upload_turf_media(
     filename: str,
     content_type: str,
     content: bytes,
+    thumbnail_content: bytes | None = None,
+    display_content: bytes | None = None,
+    image_width: int | None = None,
+    image_height: int | None = None,
 ):
     owner = require_role(context, "owner")
     turf = _ensure_owner_turf(context, owner["id"], arena_id, turf_id)
@@ -792,33 +978,50 @@ def upload_turf_media(
     if extension not in allowed_extensions:
         extension = ".mp4" if media_type == "video" else ".jpg"
 
-    object_path = f"arenas/{arena_id}/turfs/{turf_id}/{media_type}s/{uuid4().hex}{extension}"
+    object_id = uuid4().hex
+    object_path = f"arenas/{arena_id}/turfs/{turf_id}/{media_type}s/{object_id}{extension}"
+    variant_prefix = f"arenas/{arena_id}/turfs/{turf_id}/image-variants/{object_id}"
     admin_client = get_supabase_admin_client()
+    uploaded_paths = [object_path]
     try:
-        admin_client.storage.from_(settings.ARENA_MEDIA_BUCKET).upload(
-            object_path,
-            content,
-            file_options={
-                "content-type": content_type,
-                "cache-control": MEDIA_CACHE_CONTROL_SECONDS,
-                "upsert": "false",
-            },
-        )
-        public_url = admin_client.storage.from_(settings.ARENA_MEDIA_BUCKET).get_public_url(object_path)
+        public_url = _upload_media_object(object_path, content, content_type)
+        variant = {}
+        if media_type == "image":
+            variant, variant_paths = _upload_image_variants(
+                variant_prefix,
+                thumbnail_content,
+                display_content,
+                image_width,
+                image_height,
+            )
+            uploaded_paths.extend(variant_paths)
     except Exception as exc:
+        try:
+            admin_client.storage.from_(settings.ARENA_MEDIA_BUCKET).remove(uploaded_paths)
+        except Exception:
+            pass
         raise _storage_upload_error("Failed to upload turf media", exc) from exc
 
     media.append(public_url)
+    metadata = dict(turf.get("metadata") or {})
+    if variant:
+        variants = dict(metadata.get(MEDIA_VARIANTS_METADATA_KEY) or {})
+        variants[public_url] = variant
+        metadata[MEDIA_VARIANTS_METADATA_KEY] = variants
     response = (
         _client(context)
         .table("turfs")
-        .update({"media": media})
+        .update({"media": media, "metadata": metadata})
         .eq("id", turf_id)
         .eq("arena_id", arena_id)
         .eq("owner_id", owner["id"])
         .execute()
     )
     if not response.data:
+        try:
+            admin_client.storage.from_(settings.ARENA_MEDIA_BUCKET).remove(uploaded_paths)
+        except Exception:
+            pass
         raise HTTPException(status_code=500, detail="Failed to attach turf media")
     return response.data[0]
 
@@ -836,10 +1039,12 @@ def remove_turf_media(
         raise HTTPException(status_code=404, detail="Turf media was not found")
 
     media = [item for item in current_media if item != media_url]
+    turf_metadata = dict(turf.get("metadata") or {})
+    variant_paths = _remove_media_variant_metadata(turf_metadata, media_url)
     response = (
         _client(context)
         .table("turfs")
-        .update({"media": media})
+        .update({"media": media, "metadata": turf_metadata})
         .eq("id", turf_id)
         .eq("arena_id", arena_id)
         .eq("owner_id", owner["id"])
@@ -863,9 +1068,10 @@ def remove_turf_media(
         )
 
     object_path = _storage_path_from_public_url(media_url)
-    if object_path:
+    storage_paths = [path for path in [object_path, *variant_paths] if path]
+    if storage_paths:
         try:
-            get_supabase_admin_client().storage.from_(settings.ARENA_MEDIA_BUCKET).remove([object_path])
+            get_supabase_admin_client().storage.from_(settings.ARENA_MEDIA_BUCKET).remove(storage_paths)
         except Exception:
             # The database reference is authoritative even if storage cleanup is delayed.
             pass

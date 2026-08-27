@@ -1,7 +1,8 @@
 import logging
+from time import perf_counter
 from urllib.parse import urlencode
 
-from fastapi import FastAPI, Query
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import RedirectResponse
@@ -17,7 +18,9 @@ from app.reviews.routes import router as reviews_router
 from app.auth.routes import router as auth_router
 from app.admin.routes import public_router as admin_auth_router, router as admin_router
 from app.site.routes import router as site_router
+from app.cron.routes import router as cron_router
 from app.core.config import settings
+from app.core.supabase import get_supabase_client
 
 logging.basicConfig(
     level=logging.INFO,
@@ -29,6 +32,24 @@ app = FastAPI(
 )
 
 app.add_middleware(GZipMiddleware, minimum_size=1000)
+
+request_logger = logging.getLogger("app.performance")
+
+
+@app.middleware("http")
+async def request_timing(request: Request, call_next):
+    started = perf_counter()
+    response = await call_next(request)
+    duration_ms = (perf_counter() - started) * 1000
+    response.headers["Server-Timing"] = f"app;dur={duration_ms:.1f}"
+    request_logger.info(
+        "request method=%s path=%s status=%s duration_ms=%.1f",
+        request.method,
+        request.url.path,
+        response.status_code,
+        duration_ms,
+    )
+    return response
 
 frontend_url = settings.FRONTEND_URL.rstrip("/")
 
@@ -59,6 +80,7 @@ app.include_router(dashboard_router)
 app.include_router(notifications_router)
 app.include_router(reviews_router)
 app.include_router(site_router)
+app.include_router(cron_router)
 
 
 @app.get("/")
@@ -76,3 +98,20 @@ async def root(
     return {
         "message": "PlayNexis Backend Running"
     }
+
+
+@app.get("/health/live")
+def health_live(response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return {"status": "ok"}
+
+
+@app.get("/health/ready")
+def health_ready(response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        get_supabase_client().table("arenas").select("id").limit(1).execute()
+    except Exception as exc:
+        request_logger.warning("Readiness check failed: %s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Database is unavailable") from exc
+    return {"status": "ready"}
