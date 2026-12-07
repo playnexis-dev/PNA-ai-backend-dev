@@ -17,6 +17,8 @@ from app.profile.routes import router as profile_router
 from app.reviews.routes import router as reviews_router
 from app.auth.routes import router as auth_router
 from app.admin.routes import public_router as admin_auth_router, router as admin_router
+from app.admin.import_routes import router as admin_import_router
+from app.admin.media_imports import router as admin_media_router
 from app.site.routes import router as site_router
 from app.cron.routes import router as cron_router
 from app.core.config import settings
@@ -72,6 +74,8 @@ app.include_router(owner_router)
 app.include_router(player_router)
 app.include_router(auth_router)
 app.include_router(admin_router)
+app.include_router(admin_import_router)
+app.include_router(admin_media_router)
 app.include_router(admin_auth_router)
 app.include_router(profile_router)
 app.include_router(arena_router)

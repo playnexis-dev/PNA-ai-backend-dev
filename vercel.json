@@ -3,6 +3,10 @@
   "regions": ["hnd1"],
   "crons": [
     {
+      "path": "/cron/media-imports/cleanup",
+      "schedule": "30 2 * * *"
+    },
+    {
       "path": "/cron/slots/roll-forward",
       "schedule": "0 1 * * *"
     }

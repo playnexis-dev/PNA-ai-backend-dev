@@ -4,7 +4,7 @@ FastAPI backend for PLAYNEXIS Player, Owner, and Admin workflows. It provides em
 
 ## Requirements
 
-- Python 3.13
+- Python 3.13 or 3.14
 - Poetry 2.x (recommended) or pip
 - A Supabase project
 - Optional Node.js/npm for the local Supabase CLI package
@@ -14,6 +14,8 @@ FastAPI backend for PLAYNEXIS Player, Owner, and Admin workflows. It provides em
 ```powershell
 git clone <backend-repository-url>
 cd PNA-Bckend
+py -3.14 -m venv .venv
+poetry env use .\.venv\Scripts\python.exe
 poetry install
 Copy-Item .env.example .env
 poetry run uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
@@ -21,12 +23,15 @@ poetry run uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 
 API docs are available at `http://127.0.0.1:8000/docs`.
 
+These commands use Python 3.14. Substitute `py -3.13` to use Python 3.13.
+Fill in `.env` with your Supabase credentials before starting the API.
+
 ## Setup With Pip
 
 `pyproject.toml` and `poetry.lock` are canonical. `requirements.txt` is an exported runtime fallback.
 
 ```powershell
-py -3.13 -m venv .venv
+py -3.14 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
 pip install -r requirements.txt

@@ -8,15 +8,23 @@ on:
 jobs:
   validate:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ['3.13', '3.14']
+    env:
+      SUPABASE_URL: https://example.supabase.co
+      SUPABASE_KEY: test-key
+      JWT_SECRET_KEY: test-secret-for-ci-only
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.13'
+          python-version: ${{ matrix.python-version }}
       - uses: snok/install-poetry@v1
         with:
           version: 2.4.1
       - run: poetry install
       - run: poetry check
+      - run: poetry run python -m pip check
       - run: poetry run python -m compileall -q app scripts
       - run: poetry run pytest -q

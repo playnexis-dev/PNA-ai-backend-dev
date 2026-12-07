@@ -97,6 +97,7 @@ def public_arenas(
 @router.get("/search")
 def public_arena_search(
     response: Response,
+    q: str | None = Query(default=None, max_length=200),
     city: str | None = Query(default=None),
     sport: str | None = Query(default=None),
     latitude: float | None = Query(default=None, ge=-90, le=90),
@@ -108,6 +109,7 @@ def public_arena_search(
     if (latitude is None) != (longitude is None):
         raise HTTPException(status_code=422, detail="Latitude and longitude must be provided together")
     result = search_active_arenas(
+        q=q,
         city=city,
         sport=sport,
         latitude=latitude,

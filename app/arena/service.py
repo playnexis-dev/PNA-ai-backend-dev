@@ -225,6 +225,7 @@ def list_active_arenas(
     latitude: float | None = None,
     longitude: float | None = None,
     radius_km: float = 20,
+    q: str | None = None,
 ):
     client = get_supabase_client()
     query = (
@@ -234,7 +235,20 @@ def list_active_arenas(
         .eq("status", "active")
     )
 
-    arenas = query.execute().data or []
+    if q:
+        # The text-search fallback must cover the entire catalogue, including
+        # rows beyond PostgREST's per-request limit.
+        arenas = []
+        offset = 0
+        while True:
+            batch = query.order("id").range(offset, offset + 499).execute().data or []
+            arenas.extend(batch)
+            if len(batch) < 500:
+                break
+            offset += len(batch)
+        arenas = [arena for arena in arenas if _arena_matches_query(arena, q)]
+    else:
+        arenas = query.execute().data or []
     if sport:
         sport_key = sport.strip().casefold()
         arenas = [arena for arena in arenas if _arena_supports_sport(arena, sport_key)]
@@ -268,6 +282,7 @@ def _encode_list_cursor(offset: int) -> str:
 
 def search_active_arenas(
     *,
+    q: str | None = None,
     city: str | None = None,
     sport: str | None = None,
     latitude: float | None = None,
@@ -277,18 +292,22 @@ def search_active_arenas(
     cursor: str | None = None,
 ):
     offset = _decode_list_cursor(cursor)
+    q = (q or "").strip()
+    rpc_params = {
+        "p_city": city,
+        "p_sport": sport,
+        "p_latitude": latitude,
+        "p_longitude": longitude,
+        "p_radius_km": radius_km,
+        "p_limit": limit,
+        "p_offset": offset,
+    }
+    if q:
+        rpc_params["p_query"] = q
     try:
         rows = (
             get_supabase_client()
-            .rpc("search_public_arenas", {
-                "p_city": city,
-                "p_sport": sport,
-                "p_latitude": latitude,
-                "p_longitude": longitude,
-                "p_radius_km": radius_km,
-                "p_limit": limit,
-                "p_offset": offset,
-            })
+            .rpc("search_public_arenas_text" if q else "search_public_arenas", rpc_params)
             .execute()
             .data
             or []
@@ -311,6 +330,7 @@ def search_active_arenas(
         latitude=latitude,
         longitude=longitude,
         radius_km=radius_km,
+        q=q,
     )
     page = arenas[offset:offset + limit]
     next_offset = offset + len(page)
@@ -319,6 +339,17 @@ def search_active_arenas(
         "next_cursor": _encode_list_cursor(next_offset) if next_offset < len(arenas) else None,
         "total": len(arenas),
     }
+
+
+def _arena_matches_query(arena: dict, query: str) -> bool:
+    values = [arena.get(key) for key in ("name", "sport", "city", "address")]
+    values.extend(arena.get("amenities") or [])
+    for turf in arena.get("turfs") or []:
+        if turf.get("is_active") is False or turf.get("status") == "inactive":
+            continue
+        values.extend([turf.get("name"), turf.get("sport")])
+        values.extend((turf.get("metadata") or {}).get("sports") or [])
+    return any(query.lower() in str(value or "").lower() for value in values)
 
 
 def _arena_supports_sport(arena: dict, sport_key: str) -> bool:
@@ -626,34 +657,16 @@ def upload_arena_media(
             pass
         raise _storage_upload_error("Failed to upload arena media", exc) from exc
 
-    images = list(arena.get("images") or [])
-    images.append(public_url)
-    metadata = dict(arena.get("metadata") or {})
-    if variant:
-        variants = dict(metadata.get(MEDIA_VARIANTS_METADATA_KEY) or {})
-        variants[public_url] = variant
-        metadata[MEDIA_VARIANTS_METADATA_KEY] = variants
-    response = (
-        _client(context)
-        .table("arenas")
-        .update({"images": images, "metadata": metadata})
-        .eq("id", arena_id)
-        .eq("owner_id", owner["id"])
-        .execute()
-    )
-
-    if not response.data:
-        try:
-            admin_client.storage.from_(settings.ARENA_MEDIA_BUCKET).remove(uploaded_paths)
-        except Exception:
-            pass
-        raise HTTPException(status_code=500, detail="Failed to attach arena media")
+    updated = get_supabase_admin_client().rpc("append_gallery_media", {
+        "p_arena_id": arena_id, "p_turf_id": None, "p_url": public_url,
+        "p_variant": variant, "p_kind": media_type, "p_owner_id": owner["id"],
+    }).execute().data
 
     return {
         "image_url": public_url,
         "media_url": public_url,
         "media_type": media_type,
-        "images": response.data[0].get("images") or [],
+        "images": updated.get("images") or [],
         "thumbnail_url": variant.get("thumbnail_url"),
         "display_url": variant.get("display_url"),
         "width": variant.get("width"),
@@ -1002,28 +1015,11 @@ def upload_turf_media(
             pass
         raise _storage_upload_error("Failed to upload turf media", exc) from exc
 
-    media.append(public_url)
-    metadata = dict(turf.get("metadata") or {})
-    if variant:
-        variants = dict(metadata.get(MEDIA_VARIANTS_METADATA_KEY) or {})
-        variants[public_url] = variant
-        metadata[MEDIA_VARIANTS_METADATA_KEY] = variants
-    response = (
-        _client(context)
-        .table("turfs")
-        .update({"media": media, "metadata": metadata})
-        .eq("id", turf_id)
-        .eq("arena_id", arena_id)
-        .eq("owner_id", owner["id"])
-        .execute()
-    )
-    if not response.data:
-        try:
-            admin_client.storage.from_(settings.ARENA_MEDIA_BUCKET).remove(uploaded_paths)
-        except Exception:
-            pass
-        raise HTTPException(status_code=500, detail="Failed to attach turf media")
-    return response.data[0]
+    return get_supabase_admin_client().rpc("append_gallery_media", {
+        "p_arena_id": arena_id, "p_turf_id": turf_id, "p_url": public_url,
+        "p_variant": variant, "p_kind": media_type, "p_owner_id": owner["id"],
+    }).execute().data
+
 
 
 def remove_turf_media(
