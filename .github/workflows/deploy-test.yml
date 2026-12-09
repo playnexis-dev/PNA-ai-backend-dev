@@ -1,0 +1,36 @@
+name: Deploy Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      frontend_sha:
+        description: Frontend commit to test (defaults to frontend main)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  identify-commits:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out backend commit
+        uses: actions/checkout@v4
+        with:
+          path: backend
+          persist-credentials: false
+
+      - name: Check out frontend commit
+        uses: actions/checkout@v4
+        with:
+          repository: playnexis-dev/PLAYNEXIS
+          ref: ${{ inputs.frontend_sha || 'main' }}
+          token: ${{ secrets.FRONTEND_READ_TOKEN }}
+          path: frontend
+          persist-credentials: false
+
+      - name: Show commits selected for testing
+        run: |
+          echo "Backend:  $(git -C backend rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+          echo "Frontend: $(git -C frontend rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
