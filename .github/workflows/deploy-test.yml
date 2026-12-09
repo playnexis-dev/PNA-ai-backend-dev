@@ -16,13 +16,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check out backend commit
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           path: backend
           persist-credentials: false
 
       - name: Check out frontend commit
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           repository: playnexis-dev/PLAYNEXIS
           ref: ${{ inputs.frontend_sha || 'main' }}
@@ -34,3 +34,31 @@ jobs:
         run: |
           echo "Backend:  $(git -C backend rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
           echo "Frontend: $(git -C frontend rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify Vercel test projects
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          TEAM_ID: ${{ vars.VERCEL_ORG_ID }}
+          FRONTEND_ID: ${{ vars.VERCEL_TEST_FRONTEND_PROJECT_ID }}
+          BACKEND_ID: ${{ vars.VERCEL_TEST_BACKEND_PROJECT_ID }}
+        run: |
+          set -euo pipefail
+
+          verify_project() {
+            local project_id="$1"
+            local expected_name="$2"
+            local actual_name
+            actual_name=$(curl --fail --silent --show-error \
+              --header "Authorization: Bearer $VERCEL_TOKEN" \
+              "https://api.vercel.com/v9/projects/$project_id?teamId=$TEAM_ID" |
+              jq -er '.name')
+
+            if [[ "$actual_name" != "$expected_name" ]]; then
+              echo "::error::Expected $expected_name, got $actual_name"
+              return 1
+            fi
+            echo "Verified Vercel project: $actual_name" >> "$GITHUB_STEP_SUMMARY"
+          }
+
+          verify_project "$FRONTEND_ID" "pna-frontend-test"
+          verify_project "$BACKEND_ID" "pna-ai-backend-test"
