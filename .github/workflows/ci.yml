@@ -38,3 +38,4 @@ jobs:
     secrets:
       FRONTEND_READ_TOKEN: ${{ secrets.FRONTEND_READ_TOKEN }}
       VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+      SUPABASE_TEST_DB_URL: ${{ secrets.SUPABASE_TEST_DB_URL }}

@@ -7,6 +7,8 @@ on:
         required: true
       VERCEL_TOKEN:
         required: true
+      SUPABASE_TEST_DB_URL:
+        required: true
   workflow_dispatch:
     inputs:
       frontend_sha:
@@ -72,6 +74,34 @@ jobs:
 
           verify_project "$FRONTEND_ID" "pna-frontend-test"
           verify_project "$BACKEND_ID" "pna-ai-backend-test"
+
+      - name: Apply test database migrations
+        if: github.ref == 'refs/heads/main'
+        working-directory: backend
+        shell: python
+        env:
+          SUPABASE_TEST_DB_URL: ${{ secrets.SUPABASE_TEST_DB_URL }}
+        run: |
+          import os
+          import subprocess
+          from urllib.parse import urlsplit
+
+          url = os.environ["SUPABASE_TEST_DB_URL"]
+          target = urlsplit(url)
+          if not (
+              target.scheme in {"postgres", "postgresql"}
+              and target.username == "postgres.euikqycpwkqmfeafolpx"
+              and target.password
+              and target.hostname and target.hostname.endswith(".pooler.supabase.com")
+              and target.port == 5432 and target.path == "/postgres"
+          ):
+              raise SystemExit("Expected the PlayNexis-test session pooler URI.")
+
+          # Propagate CLI failures without including the connection URI in a traceback.
+          result = subprocess.run([
+              "npx", "--yes", "supabase@3.5.0", "db", "push", "--remote=" + url, "--yes"
+          ])
+          raise SystemExit(result.returncode)
 
       - name: Deploy test API and check readiness
         id: deploy_api
