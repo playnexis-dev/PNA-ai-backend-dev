@@ -10,12 +10,19 @@ on:
 
 permissions:
   actions: read
+  contents: read
 
 jobs:
   validate-release-record:
     runs-on: ubuntu-latest
+    outputs:
+      backend_sha: ${{ steps.record.outputs.backend_sha }}
+      frontend_sha: ${{ steps.record.outputs.frontend_sha }}
+      backend_host: ${{ steps.record.outputs.backend_host }}
+      frontend_host: ${{ steps.record.outputs.frontend_host }}
     steps:
       - name: Validate test run and identify release commits
+        id: record
         shell: python
         env:
           GH_TOKEN: ${{ github.token }}
@@ -63,7 +70,137 @@ jobs:
                   or not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (backend, frontend))):
               raise SystemExit("Release record does not match the selected test run.")
 
+          Path("migration-checksums.json").write_text(json.dumps(record["migration_sha256"]))
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as outputs:
+              print(f"backend_sha={backend}", file=outputs)
+              print(f"frontend_sha={frontend}", file=outputs)
+              for component in ("backend", "frontend"):
+                  url = record[f"{component}_deployment_url"]
+                  if not re.fullmatch(r"https://[a-z0-9-]+\.vercel\.app", url):
+                      raise SystemExit(f"Invalid {component} deployment URL.")
+                  print(f"{component}_host={url.removeprefix('https://')}", file=outputs)
+
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
               print(f"Validated test artifact: `{artifact}`\n", file=summary)
               print(f"- Backend commit: `{backend}`", file=summary)
               print(f"- Frontend commit: `{frontend}`", file=summary)
+
+      - name: Check out selected backend commit
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ steps.record.outputs.backend_sha }}
+          path: backend
+          persist-credentials: false
+
+      - name: Verify migration checksums
+        shell: python
+        run: |
+          import hashlib
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
+
+          paths = subprocess.check_output([
+              "git", "-C", "backend", "ls-tree", "-r", "--name-only", "-z",
+              "HEAD", "--", "supabase/migrations",
+          ]).decode().split("\0")
+          actual = {
+              path: hashlib.sha256(subprocess.check_output(
+                  ["git", "-C", "backend", "show", f"HEAD:{path}"]
+              )).hexdigest()
+              for path in paths if path.endswith(".sql")
+          }
+          expected = json.loads(Path("migration-checksums.json").read_text())
+          if actual != expected:
+              raise SystemExit("Migration files or checksums differ from the test release record.")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              print(f"- Verified migration checksums: {len(actual)}", file=summary)
+
+  backend-tests:
+    needs: validate-release-record
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.13', '3.14']
+    env:
+      SUPABASE_URL: https://example.supabase.co
+      SUPABASE_KEY: test-key
+      JWT_SECRET_KEY: test-secret-for-ci-only
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.validate-release-record.outputs.backend_sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+      - uses: snok/install-poetry@v1
+        with:
+          version: 2.4.1
+      - run: poetry install
+      - run: poetry check
+      - run: poetry run python -m pip check
+      - run: poetry run python -m compileall -q app scripts
+      - run: poetry run pytest -q
+
+  frontend-tests:
+    needs: validate-release-record
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: playnexis-dev/PLAYNEXIS
+          ref: ${{ needs.validate-release-record.outputs.frontend_sha }}
+          token: ${{ secrets.FRONTEND_READ_TOKEN }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: node --experimental-strip-types --test tests/*.test.ts
+      - run: npm run build:budget
+
+  vercel-checks:
+    needs: validate-release-record
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check recorded deployments and production project identities
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          TEAM_ID: ${{ vars.VERCEL_ORG_ID }}
+          API_HOST: ${{ needs.validate-release-record.outputs.backend_host }}
+          WEB_HOST: ${{ needs.validate-release-record.outputs.frontend_host }}
+          TEST_API: ${{ vars.VERCEL_TEST_BACKEND_PROJECT_ID }}
+          TEST_WEB: ${{ vars.VERCEL_TEST_FRONTEND_PROJECT_ID }}
+          PROD_API: ${{ vars.VERCEL_PRODUCTION_BACKEND_PROJECT_ID }}
+          PROD_WEB: ${{ vars.VERCEL_PRODUCTION_FRONTEND_PROJECT_ID }}
+        run: |
+          set -euo pipefail
+          lookup() {
+            curl --fail --silent --show-error --retry 2 --header "Authorization: Bearer $VERCEL_TOKEN" \
+              "https://api.vercel.com/$1?teamId=$TEAM_ID"
+          }
+          check_deployment() {
+            lookup "v13/deployments/$1" | jq -e --arg project "$2" --arg host "$1" \
+              '.projectId == $project and .url == $host and .readyState == "READY"' > /dev/null
+          }
+          check_project() {
+            lookup "v9/projects/$1" | jq -e --arg project "$1" --arg name "$2" \
+              '.id == $project and .name == $name' > /dev/null
+          }
+          check_deployment "$API_HOST" "$TEST_API"
+          check_deployment "$WEB_HOST" "$TEST_WEB"
+          check_project "$PROD_API" pna-ai-backend-dev
+          check_project "$PROD_WEB" playnexis
+
+      - name: Smoke test the shared test environment
+        run: |
+          set -euo pipefail
+          curl -fsS --retry 2 https://pna-ai-backend-test.vercel.app/health/ready | jq -e '.status == "ready"'
+          curl -fsS --retry 2 'https://pna-ai-backend-test.vercel.app/arenas/search?limit=1' | jq -e '.items | type == "array"'
+          homepage=$(curl -fsS --retry 2 https://pna-frontend-test.vercel.app/)
+          grep -Fq 'id="root"' <<< "$homepage"
