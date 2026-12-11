@@ -16,8 +16,8 @@ jobs:
       SUPABASE_KEY: test-key
       JWT_SECRET_KEY: test-secret-for-ci-only
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python-version }}
       - uses: snok/install-poetry@v1
