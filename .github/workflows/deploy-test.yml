@@ -80,3 +80,20 @@ jobs:
 
           echo "Test API deployment: $deployment_url" >> "$GITHUB_STEP_SUMMARY"
           echo "Test API readiness: ready" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Deploy test frontend and check homepage
+        if: github.ref == 'refs/heads/main'
+        working-directory: frontend
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ vars.VERCEL_TEST_FRONTEND_PROJECT_ID }}
+        run: |
+          set -euo pipefail
+
+          deployment_url=$(npx --yes vercel@68.9.0 deploy --prod --yes --token "$VERCEL_TOKEN")
+          homepage=$(curl --fail --silent --show-error --retry 3 https://pna-frontend-test.vercel.app/)
+          grep -Fq 'id="root"' <<< "$homepage"
+
+          echo "Test frontend deployment: $deployment_url" >> "$GITHUB_STEP_SUMMARY"
+          echo "Test frontend homepage: ready" >> "$GITHUB_STEP_SUMMARY"
