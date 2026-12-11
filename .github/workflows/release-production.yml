@@ -1,0 +1,69 @@
+name: Release Production
+
+on:
+  workflow_dispatch:
+    inputs:
+      test_run_id:
+        description: Successful backend test deployment run ID
+        required: true
+        type: string
+
+permissions:
+  actions: read
+
+jobs:
+  validate-release-record:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate test run and identify release commits
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TEST_RUN_ID: ${{ inputs.test_run_id }}
+        run: |
+          import json
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+
+          run_id = os.environ["TEST_RUN_ID"].strip()
+          repo = os.environ["GITHUB_REPOSITORY"]
+          if os.environ["GITHUB_REF"] != "refs/heads/main":
+              raise SystemExit("Select main when starting Release Production.")
+          if not re.fullmatch(r"[1-9][0-9]*", run_id):
+              raise SystemExit("Enter the numeric test run ID.")
+
+          run = json.loads(subprocess.check_output(
+              ["gh", "api", f"repos/{repo}/actions/runs/{run_id}"]
+          ))
+          allowed_sources = {
+              (".github/workflows/ci.yml", "push"),
+              (".github/workflows/deploy-test.yml", "workflow_dispatch"),
+          }
+          if ((run["path"], run["event"]) not in allowed_sources
+                  or run["head_repository"]["full_name"] != repo
+                  or run["head_branch"] != "main"
+                  or run["status"] != "completed"
+                  or run["conclusion"] != "success"):
+              raise SystemExit("Select a successful main run from Backend CI or Deploy Test.")
+
+          attempt = str(run["run_attempt"])
+          artifact = f"test-release-{run_id}-{attempt}"
+          with TemporaryDirectory() as folder:
+              subprocess.run(["gh", "run", "download", run_id, "--repo", repo,
+                              "--name", artifact, "--dir", folder], check=True)
+              record = json.loads((Path(folder) / "test-release.json").read_text())
+
+          backend = record["backend_sha"]
+          frontend = record["frontend_sha"]
+          if (record["run_id"] != run_id or record["run_attempt"] != attempt
+                  or backend != run["head_sha"]
+                  or not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (backend, frontend))):
+              raise SystemExit("Release record does not match the selected test run.")
+
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              print(f"Validated test artifact: `{artifact}`\n", file=summary)
+              print(f"- Backend commit: `{backend}`", file=summary)
+              print(f"- Frontend commit: `{frontend}`", file=summary)
