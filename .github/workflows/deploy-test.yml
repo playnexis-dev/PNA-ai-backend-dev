@@ -74,6 +74,7 @@ jobs:
           verify_project "$BACKEND_ID" "pna-ai-backend-test"
 
       - name: Deploy test API and check readiness
+        id: deploy_api
         if: github.ref == 'refs/heads/main'
         working-directory: backend
         env:
@@ -90,8 +91,10 @@ jobs:
 
           echo "Test API deployment: $deployment_url" >> "$GITHUB_STEP_SUMMARY"
           echo "Test API readiness: ready" >> "$GITHUB_STEP_SUMMARY"
+          echo "url=$deployment_url" >> "$GITHUB_OUTPUT"
 
       - name: Deploy test frontend and check homepage
+        id: deploy_frontend
         if: github.ref == 'refs/heads/main'
         working-directory: frontend
         env:
@@ -107,3 +110,44 @@ jobs:
 
           echo "Test frontend deployment: $deployment_url" >> "$GITHUB_STEP_SUMMARY"
           echo "Test frontend homepage: ready" >> "$GITHUB_STEP_SUMMARY"
+          echo "url=$deployment_url" >> "$GITHUB_OUTPUT"
+
+      - name: Create test release record
+        if: github.ref == 'refs/heads/main'
+        shell: python
+        env:
+          API_URL: ${{ steps.deploy_api.outputs.url }}
+          FRONTEND_URL: ${{ steps.deploy_frontend.outputs.url }}
+        run: |
+          import hashlib
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
+
+          def git(repo, *args):
+              return subprocess.check_output(["git", "-C", repo, *args])
+
+          migrations = git("backend", "ls-tree", "-r", "--name-only", "-z",
+                           "HEAD", "--", "supabase/migrations").decode().split("\0")
+          record = {
+              "run_id": os.environ["GITHUB_RUN_ID"],
+              "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
+              "backend_sha": git("backend", "rev-parse", "HEAD").decode().strip(),
+              "frontend_sha": git("frontend", "rev-parse", "HEAD").decode().strip(),
+              "backend_deployment_url": os.environ["API_URL"],
+              "frontend_deployment_url": os.environ["FRONTEND_URL"],
+              "migration_sha256": {
+                  path: hashlib.sha256(git("backend", "show", f"HEAD:{path}")).hexdigest()
+                  for path in migrations if path.endswith(".sql")
+              },
+          }
+          Path("test-release.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+
+      - name: Upload test release record
+        if: github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-release-${{ github.run_id }}-${{ github.run_attempt }}
+          path: test-release.json
+          if-no-files-found: error
