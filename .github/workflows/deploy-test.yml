@@ -62,3 +62,21 @@ jobs:
 
           verify_project "$FRONTEND_ID" "pna-frontend-test"
           verify_project "$BACKEND_ID" "pna-ai-backend-test"
+
+      - name: Deploy test API and check readiness
+        if: github.ref == 'refs/heads/main'
+        working-directory: backend
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ vars.VERCEL_TEST_BACKEND_PROJECT_ID }}
+        run: |
+          set -euo pipefail
+
+          deployment_url=$(npx --yes vercel@68.9.0 deploy --prod --yes --token "$VERCEL_TOKEN")
+          readiness=$(curl --fail --silent --show-error --retry 3 \
+            https://pna-ai-backend-test.vercel.app/health/ready)
+          jq -e '.status == "ready"' <<< "$readiness" > /dev/null
+
+          echo "Test API deployment: $deployment_url" >> "$GITHUB_STEP_SUMMARY"
+          echo "Test API readiness: ready" >> "$GITHUB_STEP_SUMMARY"
