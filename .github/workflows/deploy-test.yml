@@ -1,6 +1,12 @@
 name: Deploy Test
 
 on:
+  workflow_call:
+    secrets:
+      FRONTEND_READ_TOKEN:
+        required: true
+      VERCEL_TOKEN:
+        required: true
   workflow_dispatch:
     inputs:
       frontend_sha:
@@ -10,6 +16,10 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  group: deploy-playnexis-test
+  cancel-in-progress: false
 
 jobs:
   identify-commits:

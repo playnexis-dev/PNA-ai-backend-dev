@@ -28,3 +28,13 @@ jobs:
       - run: poetry run python -m pip check
       - run: poetry run python -m compileall -q app scripts
       - run: poetry run pytest -q
+
+  deploy-test:
+    needs: validate
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/deploy-test.yml
+    secrets:
+      FRONTEND_READ_TOKEN: ${{ secrets.FRONTEND_READ_TOKEN }}
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
