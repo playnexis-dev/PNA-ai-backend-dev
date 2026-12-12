@@ -1,0 +1,43 @@
+{
+  "supabase": {
+    "20260519122814_create_user_roles_table.sql": "885797c857c570cd0caa6a6256a98a9afb6645786f42391cf6b1ae7e59dfe9bd",
+    "20260519183717_create_arena_owner_tables.sql": "b9b725856a7eef63449c0a0ba292aaf7bbb71f26b22fbe99adae89f02271506b"
+  },
+  "legacy": {
+    "202605280001_create_players_and_roles.sql": "27b781c0963d56a4274062fb05e2458f30834c6c920e6ddaa17afca9a02756e4",
+    "202606010001_allow_null_owner_phone_for_google_oauth.sql": "3a63fd978c1ceddabdb34db2db871e4f1c12d74e401b296eef0f26f7d340a81a",
+    "202606010002_add_phone_verified_columns.sql": "4eb38fc50da54abfefd0a5eb5a46f79c5c5938bd0f8606b861044484a9347142",
+    "202606090001_mvp_arena_booking_seed_schema.sql": "5d8f1c943103ccdaccb1440992ca744fbc386136f835dbf6184d56944decf0a7",
+    "202607190001_add_turfs_and_maintenance.sql": "887936a3406e88a4611d28ac0ab3b76cb43c28f87b054aa6a94e99ffaaef44ea",
+    "202607190002_add_turf_scope_to_maintenance.sql": "37a1a190091d1330aa93ee458ce69abbe8a511cbe57010d12fd8b44cc8be3c93",
+    "202608010001_add_arena_booking_enabled.sql": "d40ae3e40b7dfe94346abfe71c610ef8629eecffde1c239fd20ab989af59d998",
+    "202608040001_allow_offline_arena_reviews.sql": "59baac4c87ec89450d4cfbf4878fe840f0cdfe935afeca6cee03b9e1269c2392",
+    "202608050001_add_arena_location_indexes.sql": "04eebfb4a0c445c9d381a87185edce011283e3a12c01b652c1df4fd9e6146f79",
+    "202608050002_add_turf_locations.sql": "6279e348f6bc8bc37adaeed8e5f3b58ef691ea293afc5555991ece3b8c6513ce",
+    "202608130001_restore_arena_locations.sql": "d81184a1f542cb06bbf556cc43654a7762eeff18028c5a94bcbde2fa280a18a8",
+    "202608140001_add_admin_role_and_arena_management.sql": "9f4b635f6d99d8c93bbb9ffcb5f21fe1a049df7374d4628e8f605698f8dafa81",
+    "202608140002_restrict_arena_management_to_admin.sql": "66a86752433f24ce6420de483b9df7a68a5468a7bf4acb578d02f88506a5f3a2",
+    "202608140003_add_arena_contact_events.sql": "47a6522b8979fd8467e37fcbedbe2d15c82b51a3b963201e5ed2e39b0da1c447",
+    "202608140004_add_public_site_counter.sql": "ed9ac0c343180004d5660d56f1f1bfa811a61887f2c22b4dfd2b06fd90e43f84",
+    "202608140005_add_admin_arena_owner_assignment.sql": "85f1e927834f5883482b6b4a2110aec5432ba02875ef256c4a6b5dc17681e517",
+    "202608140006_prevent_admin_arena_ownership.sql": "23bbcdb4bfbe9452b872d88a2eabb80d91a98f11a0745c2ff27e2d21dfa1da18",
+    "202608160001_allow_admin_owner_profiles.sql": "2310fb1afc7185a5336de3457949741a94d70692cbe16cf0384eb5ea33d6636b",
+    "202608200001_add_application_email_verification.sql": "198b84ca955523a3e17a7c3f571bc043d947cf4c5ede5a85a601af9327ba1142",
+    "202608260001_performance_foundations.sql": "693b31a5cfb6abc6ff644e7f76e081c526d18fcb34b446d5ae84fe820a96b64d",
+    "202608260002_search_and_slot_rollforward.sql": "33ea65556555dc4fce80c9e3057bc98f3d944d41fc473792581160db4e84ec47",
+    "202608260003_dashboard_and_audit_aggregates.sql": "1cb00c4e3bc75f6bb5c1fd66c1f41c9240a2fcad921b6c4bc4bbc6e3329d6fac"
+  },
+  "manual": {
+    "20260520000100_add_user_roles_updated_at.sql": "42646c5200036702d6ef570708be9c7e0d29ebb17694e241a8a843b13ec02302",
+    "202608250001_extend_arena_activity_audit.sql": "10411ce93e489607a339e6d8b0126bfeb4356e73f2afd4f75335f60d32cde996",
+    "202608250002_add_arena_activity_sessions.sql": "2c9850a1ba6e395ba444f8b366fb8d14865b9601e351f589567c124c82e89f66",
+    "202610290001_admin_arena_imports.sql": "a4bd187f3b038c22b61a01412fd798fbcb95554c21b36f7fcde04eaa077b3554",
+    "202610290002_bulk_media_imports.sql": "f49d353992b9cd9e63af0a37cea346170d634d422443395a04726b1ae6842931"
+  },
+  "pending": {
+    "202612060001_arena_text_search.sql": "93e6d3f58caab85cafced38ce566a53d6ce129ffb12fcc65bddc9921dee76eae",
+    "20261209000100_fix_anonymous_arena_reads.sql": "35d2ec3d988c2463738664f46cb9cee20a74469985d060d2bbd9230c47fd36b7",
+    "20261209000200_fix_anonymous_turf_reads.sql": "3134f03ce976cb9ccd7499b1dcc4e2fbbc21ba7c23129e7f4c8ad833d33dc22c",
+    "20261211000100_public_arena_detail_and_availability.sql": "949de7e1c0298e577cae4b32439efcb676700d343db6f86efdcb17c900a263c1"
+  }
+}
