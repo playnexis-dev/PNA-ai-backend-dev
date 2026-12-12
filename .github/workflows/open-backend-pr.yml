@@ -1,0 +1,55 @@
+name: Open backend pull request
+
+on:
+  push:
+    branches: [setup/test-release-record]
+
+permissions: {}
+
+concurrency:
+  group: open-backend-pr-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  open-pr:
+    if: github.event.deleted == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Open a PR to main if needed
+        env:
+          # A dedicated token lets the new PR trigger Backend CI automatically.
+          GH_TOKEN: ${{ secrets.BACKEND_PR_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo "::error::Add BACKEND_PR_TOKEN to the backend repository's Actions secrets."
+            exit 1
+          fi
+
+          repo="$GITHUB_REPOSITORY"
+          branch="$GITHUB_REF_NAME"
+          open_pr() {
+            gh api --method GET "repos/$repo/pulls" -f state=open -f base=main \
+              -f "head=$GITHUB_REPOSITORY_OWNER:$branch" --jq '.[0].html_url // empty'
+          }
+          url=$(open_pr)
+          if [[ -n "$url" ]]; then
+            echo "Updated existing pull request: $url" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          ahead=$(gh api "repos/$repo/compare/main...$branch" --jq '.ahead_by')
+          if [[ "$ahead" == 0 ]]; then
+            echo "No new commits to merge." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          title=$(gh api "repos/$repo/commits/$branch" --jq '.commit.message | split("\n")[0] | .[0:140]')
+          if ! url=$(gh pr create --repo "$repo" --base main --head "$branch" \
+            --title "${title:-Backend updates}" \
+            --body "Opened automatically after a backend push. Review the changes and CI results before merging."); then
+            # A person may have opened the PR between the lookup and the create call.
+            url=$(open_pr)
+            [[ -n "$url" ]] || exit 1
+          fi
+          echo "Pull request: $url" >> "$GITHUB_STEP_SUMMARY"
