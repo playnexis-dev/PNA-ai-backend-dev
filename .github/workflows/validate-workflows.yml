@@ -1,17 +1,19 @@
-name: Open backend pull request
+name: Backend workflows
 
 on:
   push:
     branches: [setup/test-release-record]
 
-permissions: {}
+permissions:
+  contents: read
 
 concurrency:
   group: open-backend-pr-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  open-pr:
+  actionlint:
+    name: Validate workflow files
     if: github.event.deleted == false
     runs-on: ubuntu-latest
     timeout-minutes: 3
@@ -65,3 +67,23 @@ jobs:
             [[ -n "$url" ]] || exit 1
             report "Found concurrently opened pull request: $url"
           fi
+
+      # Keep PR creation independent of lint results so broken workflows can be reviewed.
+      - uses: actions/checkout@v6
+        if: ${{ !cancelled() }}
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/workflows
+          sparse-checkout-cone-mode: false
+
+      - name: Check GitHub Actions syntax and expressions
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o actionlint.tar.gz \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          echo '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  actionlint.tar.gz' | sha256sum -c -
+          tar -xzf actionlint.tar.gz actionlint
+          cd "$GITHUB_WORKSPACE"
+          "$RUNNER_TEMP/actionlint" -shellcheck= -pyflakes= .github/workflows/*.yml
