@@ -7,6 +7,14 @@ on:
         description: Successful backend test deployment run ID
         required: true
         type: string
+      database_mode:
+        description: Production database action (apply requires an approved plan)
+        type: choice
+        required: true
+        default: plan
+        options:
+          - plan
+          - apply
 
 permissions:
   actions: read
@@ -204,3 +212,43 @@ jobs:
           curl -fsS --retry 2 'https://pna-ai-backend-test.vercel.app/arenas/search?limit=1' | jq -e '.items | type == "array"'
           homepage=$(curl -fsS --retry 2 https://pna-frontend-test.vercel.app/)
           grep -Fq 'id="root"' <<< "$homepage"
+
+  production-database:
+    needs: [validate-release-record, backend-tests, frontend-tests, vercel-checks]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: playnexis-production-database
+      cancel-in-progress: false
+    steps:
+      - name: Require the tested backend to match current main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TESTED_SHA: ${{ needs.validate-release-record.outputs.backend_sha }}
+        run: |
+          set -euo pipefail
+          current=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if [[ "$GITHUB_SHA" != "$TESTED_SHA" || "$current" != "$TESTED_SHA" ]]; then
+            echo "::error::Run Deploy Test on current main and select that run."
+            exit 1
+          fi
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Install pinned migration tools
+        run: "python -m pip install --only-binary=:all: --require-hashes -r scripts/production-requirements.txt"
+      - name: Check migration guardrails
+        run: python scripts/verify_production_migrations.py
+      - name: Plan or apply approved production SQL
+        env:
+          DB_MODE: ${{ inputs.database_mode }}
+          TEST_RUN_ID: ${{ inputs.test_run_id }}
+          TESTED_SHA: ${{ needs.validate-release-record.outputs.backend_sha }}
+          PRODUCTION_DB_APPROVAL: ${{ vars.PRODUCTION_DB_APPROVAL }}
+          SUPABASE_PRODUCTION_DB_URL: ${{ secrets.SUPABASE_PRODUCTION_DB_URL }}
+          SUPABASE_TEST_DB_URL: ${{ secrets.SUPABASE_TEST_DB_URL }}
+        run: python scripts/production_migrations.py

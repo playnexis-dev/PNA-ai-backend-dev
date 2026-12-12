@@ -86,16 +86,25 @@ jobs:
           import subprocess
           from urllib.parse import urlsplit
 
-          url = os.environ["SUPABASE_TEST_DB_URL"]
-          target = urlsplit(url)
-          if not (
-              target.scheme in {"postgres", "postgresql"}
-              and target.username == "postgres.euikqycpwkqmfeafolpx"
-              and target.password
-              and target.hostname and target.hostname.endswith(".pooler.supabase.com")
-              and target.port == 5432 and target.path == "/postgres"
-          ):
-              raise SystemExit("Expected the PlayNexis-test session pooler URI.")
+          url = os.getenv("SUPABASE_TEST_DB_URL", "").strip()
+          if not url:
+              raise SystemExit("SUPABASE_TEST_DB_URL is empty or unavailable. Check the backend repository's Actions secrets.")
+          try:
+              target = urlsplit(url)
+              port = target.port
+          except ValueError:
+              raise SystemExit("Invalid URI syntax or port. Check password URL encoding.") from None
+          fields = {
+              "scheme": target.scheme in {"postgres", "postgresql"},
+              "test project username": target.username == "postgres.euikqycpwkqmfeafolpx",
+              "password": bool(target.password),
+              "session pooler host": (target.hostname or "").endswith(".pooler.supabase.com"),
+              "session pooler port": port in (None, 5432),
+              "database path": target.path == "/postgres",
+          }
+          invalid = [name for name, valid in fields.items() if not valid]
+          if invalid:
+              raise SystemExit("Check these test database URI fields: " + ", ".join(invalid))
 
           # Propagate CLI failures without including the connection URI in a traceback.
           result = subprocess.run([
@@ -141,6 +150,10 @@ jobs:
           echo "Test frontend deployment: $deployment_url" >> "$GITHUB_STEP_SUMMARY"
           echo "Test frontend homepage: ready" >> "$GITHUB_STEP_SUMMARY"
           echo "url=$deployment_url" >> "$GITHUB_OUTPUT"
+
+      - name: Verify public booking reads on the test deployment
+        if: github.ref == 'refs/heads/main'
+        run: python backend/scripts/check_test_booking_reads.py
 
       - name: Create test release record
         if: github.ref == 'refs/heads/main'
